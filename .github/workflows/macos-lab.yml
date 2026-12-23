@@ -117,6 +117,39 @@ jobs:
         with:
           python-version: '3.14'
 
+      - name: Restrict ShengUfs to the 64 GiB unixnu partition
+        working-directory: device
+        run: |
+          test "$(git -C drivers/ShengUfs rev-parse HEAD)" = d9cdb02ce0f9a601224612cbbc791dc71c101801
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          import tomllib
+          board = tomllib.loads(Path('board.toml').read_text())
+          cfg = board['userdata']
+          assert (cfg['first_lba'], cfg['last_lba'], cfg['lba_bytes']) == (47229696, 64006911, 4096)
+          assert board['os_overrides']['macos-27.3-26C5035r']['payload']['runtime']['data_gib'] == 45
+          header = Path('drivers/ShengUfs/RootLayout.h')
+          source = header.read_text()
+          def replace_once(old, new):
+              global source
+              if source.count(old) != 1:
+                  raise SystemExit('Unexpected ShengUfs source: ' + old)
+              source = source.replace(old, new)
+          replace_once('wanted[] = "userdata"', 'wanted[] = "unixnu"')
+          replace_once('partition named "userdata"', 'partition named "unixnu"')
+          replace_once('duplicate userdata partition', 'duplicate unixnu partition')
+          replace_once('no userdata partition', 'no unixnu partition')
+          replace_once('userdata first block read', 'unixnu first block read')
+          replace_once('  gRootDiagnostic.first = layout->userdataFirst;', '''  if (layout->userdataFirst != 47229696ULL || layout->userdataLast != 64006911ULL) {
+              *why = "unixnu 64 GiB range mismatch";
+              return false;
+            }
+            gRootDiagnostic.first = layout->userdataFirst;''')
+          header.write_text(source)
+          print('ShengUfs restricted to unixnu, LBA 47229696..64006911')
+          PYTHON
+          git -C drivers/ShengUfs diff --check
+
       - name: Select Xcode
         run: |
           XCODE_DEV=""
@@ -262,7 +295,33 @@ jobs:
           BUILD_ROOT_STORAGE: ${{ inputs.root_storage }}
           WORK_DIR: ${{ steps.refs.outputs.work_dir }}
         run: |
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          import os, hashlib, zlib, struct
+          work = Path(os.environ['WORK_DIR'])
+          kernel = (work / 'kernel/kernel.macho').read_bytes()
+          for marker in (b'no unixnu partition', b'unixnu 64 GiB range mismatch', b'duplicate unixnu partition'):
+              if marker not in kernel:
+                  raise SystemExit('Missing dual-boot marker: ' + repr(marker))
+          if b'no userdata partition' in kernel or b'duplicate userdata partition' in kernel:
+              raise SystemExit('Unexpected Android partition lookup in kernel')
+          for path in sorted((work / 'boot').glob('boot*.img')):
+              b = path.read_bytes()
+              if b[:8] != b'ANDROID!' or len(b) > 192 * 1024**2:
+                  raise SystemExit('Invalid sheng boot image')
+              size = struct.unpack_from('<I', b, 8)[0]
+              raw = zlib.decompress(b[4096:4096+size], 31)
+              if b'UNXNRDK1' not in raw[:4096] or b'UNXNFAT1' not in raw[3*1024**2:3*1024**2+4096]:
+                  raise SystemExit('Missing embedded payload or mailbox')
+              print(path.name, hashlib.sha256(b).hexdigest())
+          print('Verified unixnu-only kernel', hashlib.sha256(kernel).hexdigest())
+          PYTHON
           mkdir -p artifacts
+          if [ "$BUILD_ROOT_STORAGE" = false ] && [ '${{ inputs.ram }}' = 12gb ]; then
+            cp "$WORK_DIR/boot/boot-12gb.img" "$WORK_DIR/package.manifest.json" artifacts/
+            shasum -a 256 "$WORK_DIR/kernel/kernel.macho" "$WORK_DIR/runtime/data.dbr" "$WORK_DIR/boot/boot-12gb.img" > artifacts/SHA256SUMS
+            exit 0
+          fi
           cp "$WORK_DIR"/boot/boot*.img "$WORK_DIR/payload/payload.img" "$WORK_DIR/kernel/kernel.macho" "$WORK_DIR/package.manifest.json" artifacts/
           [ -f "$WORK_DIR/runtime/data.dbr" ] && cp "$WORK_DIR/runtime/data.dbr" artifacts/
           if [ "$BUILD_ROOT_STORAGE" = true ] && [ -f "$WORK_DIR/userdata/userdata-root.img" ]; then
