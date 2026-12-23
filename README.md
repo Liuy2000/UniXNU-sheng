@@ -80,3 +80,5 @@ fastboot flash boot_a boot-8gb.img
 ## Record and License
 
 See [porting.toml](porting.toml) for subsystem records. Licensed under [BSD-2-Clause-Patent](LICENSE).
+
+<!-- dualboot build workspace -->
