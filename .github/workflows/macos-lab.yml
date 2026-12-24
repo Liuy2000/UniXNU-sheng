@@ -3,6 +3,10 @@ name: sheng macOS lab
 on:
   workflow_dispatch:
     inputs:
+      intel_host:
+        description: Use a macOS 26 Intel build host for cross-compilation
+        type: boolean
+        default: false
       core_ref:
         description: UniXNU core branch or commit (empty matches this branch if present, else main)
         type: string
@@ -47,7 +51,7 @@ jobs:
 
   images:
     if: ${{ !inputs.export_build_inputs }}
-    runs-on: macos-26
+    runs-on: ${{ inputs.intel_host && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 360
     env:
       UNIXNU_IPSW_JOBS: 16
@@ -172,8 +176,8 @@ jobs:
         id: build-cache
         uses: actions/cache/restore@v4
         with:
-          key: sheng-macos27-nativemetal-v2-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
-          restore-keys: sheng-macos27-nativemetal-v2-${{ inputs.page_size }}-${{ runner.os }}-
+          key: sheng-macos27-nativemetal-v2-${{ inputs.intel_host && 'intel-' || '' }}${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: sheng-macos27-nativemetal-v2-${{ inputs.intel_host && 'intel-' || '' }}${{ inputs.page_size }}-${{ runner.os }}-
           path: |
             UniXNU/out/feeds
             NativeMetal/target
@@ -230,7 +234,8 @@ jobs:
               + subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-version'])
               + os.environ['PAGE_SIZE'].encode()
           )
-          key = f"sheng-macos27-kernel-v2-{os.environ['PAGE_SIZE']}-" + hashlib.sha256(version).hexdigest()[:16]
+          host = 'intel-' if os.environ.get('RUNNER_ARCH') == 'X64' else ''
+          key = f"sheng-macos27-kernel-v2-{host}{os.environ['PAGE_SIZE']}-" + hashlib.sha256(version).hexdigest()[:16]
           with Path(os.environ['GITHUB_OUTPUT']).open('a') as output:
               output.write('key=' + key + '\n')
           PYTHON
@@ -351,7 +356,7 @@ jobs:
         if: always() && steps.build-images.outcome == 'success' && steps.build-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          key: sheng-macos27-nativemetal-v2-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
+          key: sheng-macos27-nativemetal-v2-${{ inputs.intel_host && 'intel-' || '' }}${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
           path: |
             UniXNU/out/feeds
             NativeMetal/target
