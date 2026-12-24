@@ -1,0 +1,99 @@
+name: firmware linux
+
+on:
+  workflow_dispatch:
+    inputs:
+      ram_gb:
+        description: RAM SKU (SHENG_RAM_GB)
+        type: string
+        default: "12"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: firmware-linux-${{ github.ref }}-${{ inputs.ram_gb }}
+  cancel-in-progress: false
+
+jobs:
+  firmware:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      UNIXNU_PAGE_SIZE: "16384"
+      UNIXNU_GPU_BACKEND: native
+      UNIXNU_UNIQUE_CHIP_ID: "00000001"
+      NATIVE_METAL_DIR: ${{ github.workspace }}/NativeMetal
+      UNIXNU_NATIVEMETAL_DIR: ${{ github.workspace }}/NativeMetal
+      SHENG_RAM_GB: ${{ inputs.ram_gb }}
+      UNIXNU_FIRMWARE_DEFINES: SHENG_RAM_GB=${{ inputs.ram_gb }}
+      UNIXNU_ALLOW_MISSING_FIRMWARE: "1"
+    steps:
+      - name: Check out device sources
+        uses: actions/checkout@v4
+        with:
+          path: device
+          submodules: recursive
+      - name: Check out core sources
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: 6a8a3639b16b2bae452034e3701b03d8d9a4b111
+          path: UniXNU
+          submodules: recursive
+      - name: Check out NativeMetal sources
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/NativeMetal
+          ref: main
+          path: NativeMetal
+      - name: Check out firmware sources
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/uefi-sheng
+          ref: f8cd5789f33614fabee0901fbb512b050efbaa58
+          path: uefi-sheng
+          submodules: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang lld llvm nasm uuid-dev device-tree-compiler mtools \
+            zstd python3-dev libssl-dev pkg-config bison flex unifdef cpio acpica-tools
+      - name: Configure target
+        working-directory: UniXNU
+        env:
+          UNIXNU_ROOT: ${{ github.workspace }}/UniXNU
+        run: |
+          ./unixnu defconfig sheng_macos_defconfig -D ../device --os macos-27
+          ./unixnu fetch --os macos-27
+      - name: Build firmware
+        working-directory: UniXNU
+        env:
+          UNIXNU_ROOT: ${{ github.workspace }}/UniXNU
+        run: |
+          ./unixnu build firmware --uefi ../uefi-sheng --os macos-27
+      - name: Stage firmware
+        run: |
+          ls -la uefi-sheng/Build/shengPkg/*/FV/ || true
+          mkdir -p out-fw
+          cp uefi-sheng/Build/shengPkg/*/FV/SILICIUM_UEFI.fd out-fw/silicium_uefi_${{ inputs.ram_gb }}gb.fd
+          sha256sum out-fw/*.fd | tee out-fw/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sheng-fw-${{ inputs.ram_gb }}gb
+          path: out-fw/
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: firmware-logs
+          path: |
+            UniXNU/out/sheng/*/*/logs/*.log
+            UniXNU/out/sheng/*/*/tree/build/**/*.log
+          retention-days: 3
