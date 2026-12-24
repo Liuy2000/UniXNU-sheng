@@ -72,6 +72,29 @@ jobs:
         run: |
           ./unixnu defconfig sheng_macos_defconfig -D ../device --os macos-27
           ./unixnu fetch --os macos-27
+      - name: Provide Linux UEFIExtract
+        run: |
+          set -euo pipefail
+          TREE=UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree
+          TOOL_DIR="$TREE/build/tools/uefiextract"
+          mkdir -p "$TOOL_DIR"
+          curl -fsSL -o /tmp/uefiextract.zip "https://github.com/LongSoft/UEFITool/releases/download/A76/UEFIExtract_NE_A76_x64_linux.zip"
+          python3 - <<'PY'
+          import zipfile, shutil, pathlib
+          z = zipfile.ZipFile('/tmp/uefiextract.zip')
+          names = [n for n in z.namelist() if pathlib.Path(n).name.lower() == 'uefiextract']
+          assert names, z.namelist()
+          target = pathlib.Path('UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/tools/uefiextract/uefiextract')
+          with z.open(names[0]) as src, open(target, 'wb') as dst:
+              shutil.copyfileobj(src, dst)
+          target.chmod(0o755)
+          print('installed', names[0], target.stat().st_size)
+          PY
+          IMAGE="$TREE/.cache/firmware/sheng/porting-inputs/uefi.elf"
+          if [ -f "$IMAGE" ] && [ ! -d "$IMAGE.dump" ]; then
+            "$TOOL_DIR/uefiextract" "$IMAGE" all
+          fi
+          ls -la "$IMAGE.dump" 2>/dev/null | head -5 || true
       - name: Build firmware
         working-directory: UniXNU
         env:
