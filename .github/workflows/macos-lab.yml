@@ -30,6 +30,12 @@ jobs:
           ref: ${{ env.AKS }}
           path: aks
           persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/uefi-sheng
+          ref: f8cd5789f33614fabee0901fbb512b050efbaa58
+          path: uefi-sheng
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.14'
@@ -103,7 +109,7 @@ jobs:
           set -eu
           mkdir ../candidate
           python3 - <<'PY'
-          import os,hashlib,json
+          import os,hashlib,json,subprocess,tomllib
           from pathlib import Path
           work=Path(os.environ['WORK'])
           k=(work/'kernel/kernel.macho').read_bytes()
@@ -114,7 +120,18 @@ jobs:
           assert all(s not in k for s in [b'no userdata partition',b'duplicate userdata partition',b'unixnu_aks_users'])
           dest=Path('../candidate')
           (dest/'kernel.macho').write_bytes(k)
-          report=dict(kernel=digest,bytes=len(k),aks=os.environ['AKS'],commit=os.environ['GITHUB_SHA'],abi=meta.get('adreno_abi_sha256'),boot_tested=False)
+          board=tomllib.loads(Path('../device/board.toml').read_text())
+          args=board['os_overrides']['macos-27.3-26C5035r']['payload']['kernel_args']
+          assert 'aks-keybag=1' in args and 'data-persist=2' in args
+          assert not any(arg.startswith(('data-reset','passcode-reset')) for arg in args)
+          tree=work/'tree'
+          kernel=(dest/'kernel.macho').resolve()
+          env=dict(os.environ,UNIXNU_UEFI=str(Path('../uefi-sheng').resolve()),UNIXNU_XNU_ARCH='arm64e')
+          subprocess.run(['python3','scripts/patch-xnu-entry-probe.py',kernel,'--panic-screen','--no-reset'],cwd=tree,env=env,check=True)
+          subprocess.run(['python3','scripts/seal-source-crypto-kernel.py',kernel,'--kernel-args',' '.join(args)],cwd=tree,env=env,check=True)
+          sealed=hashlib.sha256(kernel.read_bytes()).hexdigest()
+          assert json.loads((dest/'kernel.macho.crypto-hmac.json').read_text())['kernel_sha256']==sealed
+          report=dict(kernel=sealed,prelink=digest,bytes=kernel.stat().st_size,aks=os.environ['AKS'],commit=os.environ['GITHUB_SHA'],abi=meta.get('adreno_abi_sha256'),boot_tested=False)
           (dest/'build.json').write_text(json.dumps(report,indent=2))
           print(report)
           PY
