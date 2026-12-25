@@ -1,0 +1,128 @@
+name: sheng 12 GB dual boot - login fix only
+on:
+  push:
+    branches: [lab/sheng-64g-login-92c5580]
+    paths: [.github/workflows/aks-login.yml]
+permissions:
+  contents: read
+jobs:
+  kernel:
+    runs-on: macos-26
+    timeout-minutes: 90
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      AKS: 92c5580977106e923b4ba6cf4b9c48564b2f57b7
+      WORK: out/sheng/macos-27.3-26C5035r/sheng_macos
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: device
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: 6a8a3639b16b2bae452034e3701b03d8d9a4b111
+          path: UniXNU
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: thirjp/AppleKeyStoreState
+          ref: ${{ env.AKS }}
+          path: aks
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Prepare Xcode and kernel build tools
+        timeout-minutes: 15
+        run: |
+          set -eu
+          if [ -d /Applications/Xcode_26.6.app/Contents/Developer ]; then
+            export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer
+            echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          fi
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          brew install dtc llvm lld cmake ninja bison pkgconf unifdef openssl@3 zstd
+          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+      - name: Check the pinned driver and restrict UFS to unixnu
+        working-directory: device
+        run: |
+          set -eu
+          test "$(git -C ../aks rev-parse HEAD)" = "$AKS"
+          test "$(git -C drivers/ShengUfs rev-parse HEAD)" = d9cdb02ce0f9a601224612cbbc791dc71c101801
+          python3 - <<'PY'
+          from pathlib import Path
+          import tomllib
+          board = tomllib.loads(Path('board.toml').read_text())
+          cfg = board['userdata']
+          assert (cfg['first_lba'],cfg['last_lba'],cfg['lba_bytes']) == (47229696,64006911,4096)
+          mac = board['os_overrides']['macos-27.3-26C5035r']['payload']
+          assert mac['runtime']['data_gib'] == 45
+          header = Path('drivers/ShengUfs/RootLayout.h')
+          source = header.read_text()
+          def change(old,new):
+              global source
+              assert source.count(old)==1, old
+              source=source.replace(old,new)
+          for label in ['wanted[] = "userdata"', 'partition named "userdata"', 'duplicate userdata partition', 'no userdata partition', 'userdata first block read']:
+              change(label,label.replace('userdata','unixnu'))
+          marker='  gRootDiagnostic.first = layout->userdataFirst;'
+          change(marker,'''  if (layout->userdataFirst != 47229696ULL || layout->userdataLast != 64006911ULL) {
+              *why = "unixnu 64 GiB range mismatch";
+              return false;
+            }
+          '''+marker)
+          header.write_text(source)
+          PY
+          git -C drivers/ShengUfs diff --check
+          python3 scripts/extract-files.py --device .
+          python3 drivers/Ath12kWifi/tools/fetch-sources.py
+      - name: Build the 16K kernel for the existing lab seed
+        working-directory: UniXNU
+        run: |
+          set -eu
+          options=(-D ../device --os macos-27 --local-module "driver:AppleKeyStoreState=$GITHUB_WORKSPACE/aks")
+          ./unixnu defconfig sheng_macos_defconfig "${options[@]}"
+          # Lab seed volume ID from CI build 51328278163. No user data, account or device identity inputs.
+          python3 - <<'PY'
+          import os,re
+          from pathlib import Path
+          path=Path(os.environ['WORK'])/'.config'
+          cfg,n=re.subn(r'^CONFIG_XNU_OWNER_DATA_VOLUME_UUID=.*$', 'CONFIG_XNU_OWNER_DATA_VOLUME_UUID="2D20DB5D-88DB-48B4-9DD9-7E1D6BF65195"',path.read_text(),flags=re.M)
+          assert n==1 and 'CONFIG_XNU_ARM64_16K_PAGES=y' in cfg
+          path.write_text(cfg)
+          PY
+          ./unixnu fetch "${options[@]}"
+          ./unixnu build kernel "${options[@]}"
+          test "$(git -C "$WORK/tree/drivers/AppleKeyStoreState" rev-parse HEAD)" = "$AKS"
+          grep -Fq 'unixnu 64 GiB range mismatch' "$WORK/tree/drivers/ShengUfs/RootLayout.h"
+      - name: Validate compiled target and stage kernel only
+        working-directory: UniXNU
+        run: |
+          set -eu
+          mkdir ../candidate
+          python3 - <<'PY'
+          import os,hashlib,json
+          from pathlib import Path
+          work=Path(os.environ['WORK'])
+          k=(work/'kernel/kernel.macho').read_bytes()
+          meta=json.loads((work/'kernel/kernel.json').read_text())
+          digest=hashlib.sha256(k).hexdigest()
+          assert meta['candidate_sha256']==digest
+          assert all(s in k for s in [b'no unixnu partition',b'unixnu 64 GiB range mismatch',b'duplicate unixnu partition',b'unixnu_aks_diag',b'aks-keybag'])
+          assert all(s not in k for s in [b'no userdata partition',b'duplicate userdata partition',b'unixnu_aks_users'])
+          dest=Path('../candidate')
+          (dest/'kernel.macho').write_bytes(k)
+          report=dict(kernel=digest,bytes=len(k),aks=os.environ['AKS'],commit=os.environ['GITHUB_SHA'],abi=meta.get('adreno_abi_sha256'),boot_tested=False)
+          (dest/'build.json').write_text(json.dumps(report,indent=2))
+          print(report)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sheng-login-only-kernel
+          path: candidate/
+          if-no-files-found: error
+          retention-days: 2
