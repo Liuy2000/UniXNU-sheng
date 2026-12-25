@@ -64,7 +64,7 @@ workflows:
         script: |
           set -eu
           cd "$CM_WORK/device"
-          test "$(git -C ../aks rev-parse HEAD)" = "$AKS"
+          test "$(git -C "$CM_WORK/aks" rev-parse HEAD)" = "$AKS"
           test "$(git -C drivers/ShengUfs rev-parse HEAD)" = d9cdb02ce0f9a601224612cbbc791dc71c101801
           python3 - <<'PY'
           from pathlib import Path
@@ -98,7 +98,7 @@ workflows:
         script: |
           set -eu
           cd "$CM_WORK/UniXNU"
-          options=(-D ../device --os macos-27 --local-module "driver:AppleKeyStoreState=$CM_WORK/aks")
+          options=(-D "$CM_WORK/device" --os macos-27 --local-module "driver:AppleKeyStoreState=$CM_WORK/aks")
           ./unixnu defconfig sheng_macos_defconfig "${options[@]}"
           # Lab seed volume ID from CI build 51328278163. No user data, account or device identity inputs.
           python3 - <<'PY'
@@ -118,7 +118,7 @@ workflows:
         script: |
           set -eu
           cd "$CM_WORK/UniXNU"
-          mkdir ../candidate
+          mkdir -p "$CM_WORK/candidate"
           python3 - <<'PY'
           import os,hashlib,json,subprocess,tomllib
           from pathlib import Path
@@ -129,15 +129,15 @@ workflows:
           assert meta['candidate_sha256']==digest
           assert all(s in k for s in [b'no unixnu partition',b'unixnu 64 GiB range mismatch',b'duplicate unixnu partition',b'unixnu_aks_diag',b'aks-keybag'])
           assert all(s not in k for s in [b'no userdata partition',b'duplicate userdata partition',b'unixnu_aks_users'])
-          dest=Path('../candidate')
+          dest=Path(os.environ['CM_WORK'])/'candidate'
           (dest/'kernel.macho').write_bytes(k)
-          board=tomllib.loads(Path('../device/board.toml').read_text())
+          board=tomllib.loads(Path(os.environ['CM_WORK'])/'device/board.toml'.read_text())
           args=board['os_overrides']['macos-27.3-26C5035r']['payload']['kernel_args']
           assert 'aks-keybag=1' in args and 'data-persist=2' in args
           assert not any(arg.startswith(('data-reset','passcode-reset')) for arg in args)
           tree=work/'tree'
           kernel=(dest/'kernel.macho').resolve()
-          env=dict(os.environ,UNIXNU_UEFI=str(Path('../uefi-sheng').resolve()),UNIXNU_XNU_ARCH='arm64e')
+          env=dict(os.environ,UNIXNU_UEFI=str((Path(os.environ['CM_WORK'])/'uefi-sheng').resolve()),UNIXNU_XNU_ARCH='arm64e')
           subprocess.run(['python3','scripts/patch-xnu-entry-probe.py',kernel,'--panic-screen','--no-reset'],cwd=tree,env=env,check=True)
           subprocess.run(['python3','scripts/seal-source-crypto-kernel.py',kernel,'--kernel-args',' '.join(args)],cwd=tree,env=env,check=True)
           sealed=hashlib.sha256(kernel.read_bytes()).hexdigest()
