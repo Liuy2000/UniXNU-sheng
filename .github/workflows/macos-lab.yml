@@ -5,7 +5,7 @@ permissions:
   contents: read
 jobs:
   kernel:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 90
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"
@@ -49,7 +49,25 @@ jobs:
           fi
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
-          brew install dtc llvm lld cmake ninja bison pkgconf unifdef openssl@3 zstd
+          # Keep Xcode clang first for XNU. Use the hosted Intel image's prebuilt LLVM.
+          prefix="$(brew --prefix)"
+          llvm="$(brew --prefix llvm@20)"
+          test -x "$llvm/bin/llvm-objcopy"
+          if [ ! -e "$prefix/opt/llvm" ]; then ln -s "$llvm" "$prefix/opt/llvm"; fi
+          test -x "$(brew --prefix llvm)/bin/llvm-objcopy"
+          mkdir -p "$RUNNER_TEMP/llvm-tools"
+          for name in "$llvm"/bin/llvm-*; do ln -s "$name" "$RUNNER_TEMP/llvm-tools/"; done
+          if [ -x "$llvm/bin/ld.lld" ]; then
+            linker="$llvm/bin/ld.lld"
+          else
+            host="$(rustc -vV | awk '/^host:/ {print $2}')"
+            linker="$(rustc --print sysroot)/lib/rustlib/$host/bin/rust-lld"
+          fi
+          test -x "$linker"
+          ln -s "$linker" "$RUNNER_TEMP/llvm-tools/ld.lld"
+          "$RUNNER_TEMP/llvm-tools/ld.lld" --version
+          echo "$RUNNER_TEMP/llvm-tools" >> "$GITHUB_PATH"
+          brew install bison unifdef dtc
           echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
       - name: Check the pinned driver and restrict UFS to unixnu
         working-directory: device
