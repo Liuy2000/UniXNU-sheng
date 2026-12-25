@@ -63,6 +63,9 @@ workflows:
       - name: Check the pinned driver and restrict UFS to unixnu
         script: |
           set -eu
+          test -r "$CM_WORK/device/board.toml"
+          test -d "$CM_WORK/UniXNU"
+          test -d "$CM_WORK/uefi-sheng"
           cd "$CM_WORK/device"
           test "$(git -C "$CM_WORK/aks" rev-parse HEAD)" = "$AKS"
           test "$(git -C drivers/ShengUfs rev-parse HEAD)" = d9cdb02ce0f9a601224612cbbc791dc71c101801
@@ -74,6 +77,9 @@ workflows:
           assert (cfg['first_lba'],cfg['last_lba'],cfg['lba_bytes']) == (47229696,64006911,4096)
           mac = board['os_overrides']['macos-27.3-26C5035r']['payload']
           assert mac['runtime']['data_gib'] == 45
+          args = mac['kernel_args']
+          assert 'aks-keybag=1' in args and 'data-persist=2' in args
+          assert not any(arg.startswith(('data-reset','passcode-reset')) for arg in args)
           header = Path('drivers/ShengUfs/RootLayout.h')
           source = header.read_text()
           def change(old,new):
@@ -111,6 +117,9 @@ workflows:
           PY
           ./unixnu fetch "${options[@]}"
           ./unixnu build kernel "${options[@]}"
+          mkdir -p "$CM_WORK/prelink"
+          cp "$WORK/kernel/kernel.macho" "$CM_WORK/prelink/kernel.prelink.macho"
+          shasum -a 256 "$CM_WORK/prelink/kernel.prelink.macho" | awk '{print $1 "  kernel.prelink.macho"}' > "$CM_WORK/prelink/SHA256SUMS"
           test "$(git -C "$WORK/tree/drivers/AppleKeyStoreState" rev-parse HEAD)" = "$AKS"
           grep -Fq 'unixnu 64 GiB range mismatch' "$WORK/tree/drivers/ShengUfs/RootLayout.h"
 
@@ -131,7 +140,7 @@ workflows:
           assert all(s not in k for s in [b'no userdata partition',b'duplicate userdata partition',b'unixnu_aks_users'])
           dest=Path(os.environ['CM_WORK'])/'candidate'
           (dest/'kernel.macho').write_bytes(k)
-          board=tomllib.loads(Path(os.environ['CM_WORK'])/'device/board.toml'.read_text())
+          board=tomllib.loads((Path(os.environ['CM_WORK'])/'device/board.toml').read_text(encoding='utf-8'))
           args=board['os_overrides']['macos-27.3-26C5035r']['payload']['kernel_args']
           assert 'aks-keybag=1' in args and 'data-persist=2' in args
           assert not any(arg.startswith(('data-reset','passcode-reset')) for arg in args)
@@ -147,4 +156,5 @@ workflows:
           print(report)
           PY
     artifacts:
+      - .cm-work/prelink/**
       - .cm-work/candidate/**
