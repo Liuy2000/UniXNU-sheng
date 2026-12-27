@@ -1,0 +1,87 @@
+name: sheng 12 GB dual boot - selfhost full (VROOTKEY 555a955a)
+
+on:
+  push:
+    branches: [selfhost/build-kit]
+    paths: [.github/workflows/selfhost-full.yml]
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: Build variant (full = AKS PR #10+#11 + unixnu_aks_users, login = AKS PR #10 only)
+        type: choice
+        options: ["full", "login"]
+        default: "full"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sheng-selfhost-full-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  kernel:
+    runs-on: macos-26
+    timeout-minutes: 240
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+    steps:
+      - name: Check out selfhost/build-kit
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+
+      - name: Select Xcode
+        run: |
+          set -eu
+          XCODE_DEV=""
+          if [ -d "/Applications/Xcode_26.6.app/Contents/Developer" ]; then
+            XCODE_DEV="/Applications/Xcode_26.6.app/Contents/Developer"
+          else
+            LATEST_26=$(ls -d /Applications/Xcode_26.*.app 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$LATEST_26" ] && [ -d "$LATEST_26/Contents/Developer" ]; then
+              XCODE_DEV="$LATEST_26/Contents/Developer"
+            elif [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
+              XCODE_DEV="/Applications/Xcode.app/Contents/Developer"
+            fi
+          fi
+          [ -n "$XCODE_DEV" ] || { echo "No usable Xcode installation found under /Applications" >&2; exit 1; }
+          echo "DEVELOPER_DIR=$XCODE_DEV" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$XCODE_DEV" xcodebuild -version
+          DEVELOPER_DIR="$XCODE_DEV" xcrun --sdk iphoneos --show-sdk-version
+          df -h /
+
+      - name: Run selfhost/build-kernel.sh
+        env:
+          VARIANT: ${{ github.event_name == 'workflow_dispatch' && inputs.variant || 'full' }}
+        run: |
+          set -euo pipefail
+          export SHENG_BUILD_DIR="$GITHUB_WORKSPACE/.sheng-build"
+          chmod +x selfhost/build-kernel.sh
+          ./selfhost/build-kernel.sh "$VARIANT"
+          ls -la "$SHENG_BUILD_DIR/dist"/*/
+          cat "$SHENG_BUILD_DIR/dist"/*/sha256.txt
+          cat "$SHENG_BUILD_DIR/dist"/*/build.json
+
+      - name: Upload built kernel artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sheng-selfhost-${{ github.event_name == 'workflow_dispatch' && inputs.variant || 'full' }}-kernel
+          path: .sheng-build/dist/**
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload diagnostic logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sheng-selfhost-failure-logs
+          path: |
+            .sheng-build/src/UniXNU/out/sheng/*/*/tree/build/**/*.log
+            .sheng-build/src/UniXNU/out/sheng/*/*/kernel/*.json
+          if-no-files-found: ignore
+          retention-days: 3
