@@ -11,18 +11,23 @@ on:
         type: choice
         options: ["full", "login"]
         default: "full"
+      runner:
+        description: GitHub runner label
+        type: choice
+        options: ["macos-26-intel", "macos-26"]
+        default: "macos-26-intel"
 
 permissions:
   contents: read
 
 concurrency:
-  group: sheng-selfhost-full-${{ github.ref }}
+  group: sheng-selfhost-full-intel-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   kernel:
-    runs-on: macos-26
-    timeout-minutes: 240
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner || 'macos-26-intel' }}
+    timeout-minutes: 300
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"
     steps:
