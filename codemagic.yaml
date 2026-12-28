@@ -71,6 +71,9 @@ workflows:
       - name: Install build tools
         script: |
           set -euo pipefail
+          # Codemagic image Homebrew can lag behind tap cask definitions
+          # (blacktop/tap/ipsw 'zap' stanza); update brew+taps first.
+          brew update
           brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup unifdef openssl@3 zstd blacktop/tap/ipsw glslang
           LLVM_PREFIX=$(brew --prefix llvm)
           LLD_PREFIX=$(brew --prefix lld)
