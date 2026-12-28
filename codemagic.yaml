@@ -3,8 +3,12 @@
 # Companion refs resolved per the workflow's Resolve refs logic: no same-name
 # branch exists in UniXNU/UniXNU or UniXNU/NativeMetal (checked 2026-12-28),
 # so the pinned commits from configs/companion-pins.toml are used.
-# GitHub secrets (UNIXNU_UNIQUE_CHIP_ID / UNIXNU_LAB_PASSWORD / GITHUB_TOKEN)
-# are intentionally not carried over.
+# Required secrets come from the Codemagic variable group `unixnu_lab`
+# (Codemagic app Settings -> Environment variables -> Variable groups),
+# defined as Secure variables with exactly these keys:
+#   UNIXNU_LAB_PASSWORD    - password for the macOS admin account `unixnu`
+#   UNIXNU_UNIQUE_CHIP_ID  - 8-hex-digit platform seed
+# Never put their values in this file or in the repository.
 workflows:
   sheng-macos-lab-v102:
     name: sheng macOS lab v1.0.2 dualboot-64g (16k, ram all, root)
@@ -12,6 +16,8 @@ workflows:
     max_build_duration: 120
     environment:
       xcode: 26.6
+      groups:
+        - unixnu_lab
       vars:
         UNIXNU_IPSW_JOBS: "16"
         HOMEBREW_NO_AUTO_UPDATE: "1"
@@ -21,6 +27,16 @@ workflows:
         PIN_NATIVEMETAL: "6e484f522ef620d1fa93a58a32f3f27ea054b43e"
         PIN_UEFI: "f8cd5789f33614fabee0901fbb512b050efbaa58"
     scripts:
+      - name: Validate required secrets
+        script: |
+          set -euo pipefail
+          : "${UNIXNU_LAB_PASSWORD:?UNIXNU_LAB_PASSWORD is not set - add it as a Secure variable to the unixnu_lab variable group in Codemagic}"
+          : "${UNIXNU_UNIQUE_CHIP_ID:?UNIXNU_UNIQUE_CHIP_ID is not set - add an 8-hex-digit value to the unixnu_lab variable group in Codemagic}"
+          if ! printf '%s' "$UNIXNU_UNIQUE_CHIP_ID" | grep -Eq '^[0-9a-fA-F]{8}$'; then
+            echo "UNIXNU_UNIQUE_CHIP_ID must be 8 hex digits" >&2
+            exit 1
+          fi
+          echo "Required secrets are present (values not printed)."
       - name: Check out device and companion sources
         script: |
           set -euo pipefail
