@@ -130,6 +130,20 @@ workflows:
       - name: Build images
         script: |
           set -euo pipefail
+          # Codemagic starts every script in a fresh shell and does not carry
+          # PATH exports from earlier steps over, so put the toolchain installed
+          # in 'Install build tools' back on PATH explicitly (rustup lives in
+          # $HOME/.cargo/bin, and bison is keg-only in Homebrew).
+          BISON_PREFIX_CURRENT="$(brew --prefix bison 2>/dev/null || true)"
+          if [ -n "$BISON_PREFIX_CURRENT" ]; then export PATH="$BISON_PREFIX_CURRENT/bin:$PATH"; fi
+          export PATH="$HOME/.cargo/bin:$PATH"
+          if ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1; then
+            echo "cargo/rustc not found on PATH=$PATH" >&2
+            ls -la "$HOME/.cargo/bin" >&2 || true
+            exit 1
+          fi
+          cargo --version
+          rustc --version
           cd "$CM_WORK/device"
           scripts/package.sh \
             --os macos-27 \
