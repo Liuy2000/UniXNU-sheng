@@ -96,7 +96,15 @@ workflows:
           LLD_PREFIX=$(brew --prefix lld)
           BISON_PREFIX=$(brew --prefix bison)
           # Keep Homebrew llvm OFF PATH so Xcode clang compiles XNU/macOS cleanly.
-          echo "PATH=$HOME/.cargo/bin:$BISON_PREFIX/bin:$PATH" >> "$CM_ENV"
+          # Keep the rust toolchain inside the build workspace ($CM_WORK), not
+          # in $HOME: Codemagic steps are fresh shells where $HOME/.cargo/bin
+          # was not created/visible after brew rustup.
+          export CARGO_HOME="$CM_WORK/cargo"
+          export RUSTUP_HOME="$CM_WORK/rustup"
+          mkdir -p "$CARGO_HOME" "$RUSTUP_HOME"
+          echo "PATH=$CARGO_HOME/bin:$BISON_PREFIX/bin:$PATH" >> "$CM_ENV"
+          echo "CARGO_HOME=$CARGO_HOME" >> "$CM_ENV"
+          echo "RUSTUP_HOME=$RUSTUP_HOME" >> "$CM_ENV"
           TOOLCHAIN_DIR="$CM_WORK/uefi-toolchain"
           mkdir -p "$TOOLCHAIN_DIR"
           for name in clang llvm-lib llvm-rc llvm-nm llvm-objcopy; do
@@ -119,6 +127,14 @@ workflows:
           fi
           rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src
           rustup default "$RUST_CHANNEL"
+          # Fail here, loudly, if brew rustup did not actually materialize the proxies.
+          if [ ! -x "$CARGO_HOME/bin/cargo" ] || [ ! -x "$CARGO_HOME/bin/rustc" ]; then
+            echo "rustup did not create cargo/rustc in $CARGO_HOME/bin" >&2
+            ls -la "$CARGO_HOME" "$RUSTUP_HOME" >&2 || true
+            exit 1
+          fi
+          "$CARGO_HOME/bin/cargo" --version
+          "$CARGO_HOME/bin/rustc" --version
       - name: Prepare installation
         script: |
           set -euo pipefail
@@ -136,10 +152,12 @@ workflows:
           # $HOME/.cargo/bin, and bison is keg-only in Homebrew).
           BISON_PREFIX_CURRENT="$(brew --prefix bison 2>/dev/null || true)"
           if [ -n "$BISON_PREFIX_CURRENT" ]; then export PATH="$BISON_PREFIX_CURRENT/bin:$PATH"; fi
-          export PATH="$HOME/.cargo/bin:$PATH"
+          export CARGO_HOME="${CARGO_HOME:-$CM_WORK/cargo}"
+          export RUSTUP_HOME="${RUSTUP_HOME:-$CM_WORK/rustup}"
+          export PATH="$CARGO_HOME/bin:$PATH"
           if ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1; then
-            echo "cargo/rustc not found on PATH=$PATH" >&2
-            ls -la "$HOME/.cargo/bin" >&2 || true
+            echo "cargo/rustc not found on PATH=$PATH (CARGO_HOME=$CARGO_HOME)" >&2
+            ls -la "$CARGO_HOME/bin" >&2 || true
             exit 1
           fi
           cargo --version
@@ -155,6 +173,9 @@ workflows:
       - name: Build root storage
         script: |
           set -euo pipefail
+          export CARGO_HOME="${CARGO_HOME:-$CM_WORK/cargo}"
+          export RUSTUP_HOME="${RUSTUP_HOME:-$CM_WORK/rustup}"
+          export PATH="$CARGO_HOME/bin:$PATH"
           cd "$CM_WORK/UniXNU"
           python3 - "$CM_WORK/device" <<'PY'
           import subprocess, sys
