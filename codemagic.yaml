@@ -1,0 +1,150 @@
+# Codemagic port of .github/workflows/macos-lab.yml (images job) for the
+# dualboot-64g-v102 branch. Defaults: page_size=16k, ram=all, root_storage=true.
+# Companion refs resolved per the workflow's Resolve refs logic: no same-name
+# branch exists in UniXNU/UniXNU or UniXNU/NativeMetal (checked 2026-12-28),
+# so the pinned commits from configs/companion-pins.toml are used.
+# GitHub secrets (UNIXNU_UNIQUE_CHIP_ID / UNIXNU_LAB_PASSWORD / GITHUB_TOKEN)
+# are intentionally not carried over.
+workflows:
+  sheng-macos-lab-v102:
+    name: sheng macOS lab v1.0.2 dualboot-64g (16k, ram all, root)
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      xcode: 26.6
+      vars:
+        UNIXNU_IPSW_JOBS: "16"
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+        PAGE_SIZE: "16k"
+        RAM: "all"
+        PIN_UNIXNU: "e839161d2405ef2fcb4bea26ba72e6203aabc1bf"
+        PIN_NATIVEMETAL: "6e484f522ef620d1fa93a58a32f3f27ea054b43e"
+        PIN_UEFI: "f8cd5789f33614fabee0901fbb512b050efbaa58"
+    scripts:
+      - name: Check out device and companion sources
+        script: |
+          set -euo pipefail
+          CM_WORK="$CM_BUILD_DIR/.cm-work"
+          mkdir -p "$CM_WORK"
+          echo "CM_WORK=$CM_WORK" >> "$CM_ENV"
+          git clone --branch dualboot-64g-v102 https://github.com/Liuy2000/UniXNU-sheng.git "$CM_WORK/device"
+          if [ -n "${CM_COMMIT:-}" ]; then
+            git -C "$CM_WORK/device" checkout "$CM_COMMIT"
+          fi
+          git -C "$CM_WORK/device" submodule update --init --recursive
+          git clone https://github.com/UniXNU/UniXNU.git "$CM_WORK/UniXNU"
+          git -C "$CM_WORK/UniXNU" checkout "$PIN_UNIXNU"
+          git -C "$CM_WORK/UniXNU" submodule update --init --recursive
+          git clone https://github.com/UniXNU/NativeMetal.git "$CM_WORK/NativeMetal"
+          git -C "$CM_WORK/NativeMetal" checkout "$PIN_NATIVEMETAL"
+          git clone https://github.com/UniXNU/uefi-sheng.git "$CM_WORK/uefi-sheng"
+          git -C "$CM_WORK/uefi-sheng" checkout "$PIN_UEFI"
+          echo "Resolved companion refs:"
+          echo "  device:      $(git -C "$CM_WORK/device" rev-parse HEAD)"
+          echo "  UniXNU:      $PIN_UNIXNU"
+          echo "  NativeMetal: $PIN_NATIVEMETAL"
+          echo "  uefi-sheng:  $PIN_UEFI"
+      - name: Select Xcode and Python 3.14
+        script: |
+          set -euo pipefail
+          XCODE_DEV=""
+          if [ -d "/Applications/Xcode_26.6.app/Contents/Developer" ]; then
+            XCODE_DEV="/Applications/Xcode_26.6.app/Contents/Developer"
+          else
+            LATEST_26=$(ls -d /Applications/Xcode_26.*.app 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$LATEST_26" ] && [ -d "$LATEST_26/Contents/Developer" ]; then
+              XCODE_DEV="$LATEST_26/Contents/Developer"
+            elif [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
+              XCODE_DEV="/Applications/Xcode.app/Contents/Developer"
+            fi
+          fi
+          [ -n "$XCODE_DEV" ] || { echo "No usable Xcode installation found under /Applications" >&2; exit 1; }
+          echo "DEVELOPER_DIR=$XCODE_DEV" >> "$CM_ENV"
+          DEVELOPER_DIR="$XCODE_DEV" xcodebuild -version
+          DEVELOPER_DIR="$XCODE_DEV" xcrun --sdk iphoneos --show-sdk-version
+          if ! python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 14) else 1)' 2>/dev/null; then
+            brew install python@3.14
+            echo "PATH=$(brew --prefix python@3.14)/bin:$PATH" >> "$CM_ENV"
+            export PATH="$(brew --prefix python@3.14)/bin:$PATH"
+          fi
+          python3 --version
+      - name: Install build tools
+        script: |
+          set -euo pipefail
+          brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup unifdef openssl@3 zstd blacktop/tap/ipsw glslang
+          LLVM_PREFIX=$(brew --prefix llvm)
+          LLD_PREFIX=$(brew --prefix lld)
+          BISON_PREFIX=$(brew --prefix bison)
+          # Keep Homebrew llvm OFF PATH so Xcode clang compiles XNU/macOS cleanly.
+          echo "PATH=$HOME/.cargo/bin:$BISON_PREFIX/bin:$PATH" >> "$CM_ENV"
+          TOOLCHAIN_DIR="$CM_WORK/uefi-toolchain"
+          mkdir -p "$TOOLCHAIN_DIR"
+          for name in clang llvm-lib llvm-rc llvm-nm llvm-objcopy; do
+            ln -sf "$LLVM_PREFIX/bin/$name" "$TOOLCHAIN_DIR/$name"
+          done
+          ln -sf "$LLD_PREFIX/bin/lld-link" "$TOOLCHAIN_DIR/lld-link"
+          echo "CLANG_BIN=$TOOLCHAIN_DIR/" >> "$CM_ENV"
+          echo "NATIVE_METAL_DIR=$CM_WORK/NativeMetal" >> "$CM_ENV"
+          echo "UNIXNU_NATIVEMETAL_DIR=$CM_WORK/NativeMetal" >> "$CM_ENV"
+          RUST_CHANNEL="stable"
+          if [ -f "$CM_WORK/NativeMetal/rust-toolchain.toml" ]; then
+            PARSED=$(python3 - "$CM_WORK/NativeMetal/rust-toolchain.toml" <<'PY'
+          import sys, tomllib
+          from pathlib import Path
+          tc = tomllib.loads(Path(sys.argv[1]).read_text()).get('toolchain', {})
+          print(tc.get('channel', 'stable'))
+          PY
+            )
+            [ -n "$PARSED" ] && RUST_CHANNEL="$PARSED"
+          fi
+          rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src
+          rustup default "$RUST_CHANNEL"
+      - name: Prepare installation
+        script: |
+          set -euo pipefail
+          cd "$CM_WORK/UniXNU"
+          export UNIXNU_ROOT="$CM_WORK/UniXNU"
+          ./unixnu defconfig sheng_macos_defconfig -D "$CM_WORK/device" --os macos-27
+          ./unixnu fetch --os macos-27
+          python3 "$CM_WORK/device/scripts/prepare-macos-install.py"
+      - name: Build images
+        script: |
+          set -euo pipefail
+          cd "$CM_WORK/device"
+          scripts/package.sh \
+            --os macos-27 \
+            --page-size "$PAGE_SIZE" \
+            --ram "$RAM" \
+            --gpu-backend native \
+            --unixnu "$CM_WORK/UniXNU" \
+            --uefi "$CM_WORK/uefi-sheng"
+      - name: Build root storage
+        script: |
+          set -euo pipefail
+          cd "$CM_WORK/UniXNU"
+          python3 - "$CM_WORK/device" <<'PY'
+          import subprocess, sys
+          sys.path.insert(0, 'scripts')
+          from unixnu.cli import parser
+          from unixnu.config import Context
+          ctx = Context(parser().parse_args(['build', 'userdata', '-D', sys.argv[1], '--os', 'macos-27']))
+          objects = []
+          for window in ctx.board['userdata']['windows']:
+              name = window['name']
+              objects += ['--object', f'{name}.vroot={ctx.tree}/build/verified-root-{name}/hashes.bin']
+          subprocess.run(['./unixnu', 'build', 'userdata', '--os', 'macos-27', *objects], check=True)
+          PY
+      - name: Stage device artifacts
+        script: |
+          set -euo pipefail
+          WORK_DIR="$CM_WORK/UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos"
+          mkdir -p "$CM_WORK/artifacts"
+          cp "$WORK_DIR"/boot/boot*.img "$WORK_DIR/payload/payload.img" "$WORK_DIR/kernel/kernel.macho" "$WORK_DIR/package.manifest.json" "$CM_WORK/artifacts/"
+          [ -f "$WORK_DIR/runtime/data.dbr" ] && cp "$WORK_DIR/runtime/data.dbr" "$CM_WORK/artifacts/"
+          if [ -f "$WORK_DIR/userdata/userdata-root.img" ]; then
+            cp "$WORK_DIR/userdata/userdata-root.json" "$CM_WORK/artifacts/"
+            zstd -T0 -3 --sparse "$WORK_DIR/userdata/userdata-root.img" -o "$CM_WORK/artifacts/userdata-root.img.zst"
+          fi
+          ls -la "$CM_WORK/artifacts/"
+    artifacts:
+      - .cm-work/artifacts/**
